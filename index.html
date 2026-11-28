@@ -5750,7 +5750,7 @@ function autoSave(){
   clearTimeout(_saveTimer);
   _saveTimer = setTimeout(()=>salvarLocal(), 2000);
 }
-function salvarLocal(){
+function salvarLocal(semEnvio){
   try {
     const p = {_ts:Date.now()};
     CRM_KEYS.forEach(k=>{if(DB[k]!==undefined)p[k]=DB[k];});
@@ -5761,7 +5761,7 @@ function salvarLocal(){
     localStorage.setItem(STORAGE_KEY, JSON.stringify(p));
     _ultimoSave = new Date();
     atualizarBackupStats();
-    clearTimeout(window._jbTimer2); window._jbTimer2=setTimeout(()=>jbEnviar(), 1000);
+    if(!semEnvio){ clearTimeout(window._jbTimer2); window._jbTimer2=setTimeout(()=>jbEnviar(), 1000); }
   } catch(e){ console.error('Erro ao salvar local:', e); }
 }
 
@@ -7350,7 +7350,10 @@ async function recuperarClientes(silent){
   else toast('✅ Clientes recuperados automaticamente!');
   return true;
 }
+var _ultimoHashEnvio='', _enviando=false;
 async function jbEnviar(manual=false){
+  if(_enviando){ clearTimeout(window._jbRetry); window._jbRetry=setTimeout(()=>jbEnviar(manual),1500); return; }
+  _enviando=true;
   try {
     // PROTEÇÃO: nunca sobrescreve a nuvem com dados vazios antes de ter lido a nuvem
     if((!_nuvemCarregada || window._nuvemQtd>0) && !toArr(DB.empresas).length && !toArr(DB.contatos).length){
@@ -7358,55 +7361,66 @@ async function jbEnviar(manual=false){
       if(manual) toast('⚠️ Aguarde carregar os dados da nuvem antes de sincronizar');
       return;
     }
-    DB._ts = Date.now();
-    salvarLocal();
-    carimbarMeses();
-    const payload={
-      empresas:toArr(DB.empresas), contatos:toArr(DB.contatos), deals:toArr(DB.deals),
-      contratos:toArr(DB.contratos), os:toArr(DB.os), tasks:toArr(DB.tasks),
-      equips:toObj(DB.equips), orcamentos:toArr(DB.orcamentos), metas:toArr(DB.metas),
-      cobrancas:toArr(DB.cobrancas), comprasClientes:toObj(DB.comprasClientes),
-      tecnicos:toArr(DB.tecnicos), movs:toArr(DB.movs), propostas:toArr(DB.propostas), historico:toObj(DB.historico),
-      _users:USERS.map(u=>({...u})), _deleted:toObj(DB._deleted), _deletedNomes:toObj(DB._deletedNomes),
-      _ts:DB._ts
-    };
-    const r=await fetch(`${_SB_URL}/rest/v1/crm_data?id=eq.alianca`,{
-      method:'PATCH',
-      headers:{
-        'Content-Type':'application/json',
-        'apikey':_SB_KEY,
-        'Authorization':'Bearer '+_SB_KEY,
-        'Prefer':'return=minimal'
-      },
-      body:JSON.stringify({data:payload, updated_at:new Date().toISOString()})
-    });
-    if(!r.ok){
-      await fetch(`${_SB_URL}/rest/v1/crm_data`,{
-        method:'POST',
-        headers:{'Content-Type':'application/json','apikey':_SB_KEY,'Authorization':'Bearer '+_SB_KEY},
-        body:JSON.stringify({id:'alianca',data:payload})
-      });
-    }
-    try{
-      const hoje=new Date().toISOString().slice(0,10);
-      if(toArr(DB.empresas).length && localStorage.getItem('crm_bkp_dia')!==hoje){
-        const rb=await fetch(`${_SB_URL}/rest/v1/crm_data`,{method:'POST',
-          headers:{'Content-Type':'application/json','apikey':_SB_KEY,'Authorization':'Bearer '+_SB_KEY,'Prefer':'resolution=merge-duplicates,return=minimal'},
-          body:JSON.stringify({id:'bkp_'+hoje,data:payload})});
-        if(rb.ok) localStorage.setItem('crm_bkp_dia',hoje);
+    const H={'Content-Type':'application/json','apikey':_SB_KEY,'Authorization':'Bearer '+_SB_KEY};
+    const _cnt=()=>['empresas','contatos','deals','contratos','os','tasks','movs','propostas','cobrancas','metas'].reduce((a,k)=>a+toArr(DB[k]).length,0);
+    const _cntAntes=_cnt();
+    for(let tent=0; tent<4; tent++){
+      // 1) LER a nuvem e juntar com o local (o local vence nos itens iguais; o que só existe na nuvem é preservado)
+      const g=await fetch(`${_SB_URL}/rest/v1/crm_data?id=eq.alianca&select=data,updated_at`,{headers:H});
+      if(!g.ok) throw new Error('HTTP '+g.status+' ao ler a nuvem');
+      const rows=await g.json(); const row=rows&&rows[0];
+      if(row&&row.data) mergeDB(DB,row.data,{preferLocal:true});
+      garantirEstrutura(); carimbarMeses();
+      DB._ts=Date.now();
+      salvarLocal(true);
+      const payload={
+        empresas:toArr(DB.empresas), contatos:toArr(DB.contatos), deals:toArr(DB.deals),
+        contratos:toArr(DB.contratos), os:toArr(DB.os), tasks:toArr(DB.tasks),
+        equips:toObj(DB.equips), orcamentos:toArr(DB.orcamentos), metas:toArr(DB.metas),
+        cobrancas:toArr(DB.cobrancas), comprasClientes:toObj(DB.comprasClientes),
+        tecnicos:toArr(DB.tecnicos), movs:toArr(DB.movs), propostas:toArr(DB.propostas), historico:toObj(DB.historico),
+        _users:USERS.map(u=>({...u})), _deleted:toObj(DB._deleted), _deletedNomes:toObj(DB._deletedNomes),
+        _ts:DB._ts
+      };
+      const hash=JSON.stringify({...payload,_ts:0});
+      if(!manual && hash===_ultimoHashEnvio && row){ return; }   // nada mudou: não grava
+      // 2) GRAVAR só se ninguém gravou no meio (updated_at igual ao que lemos)
+      let url=`${_SB_URL}/rest/v1/crm_data?id=eq.alianca`;
+      if(row&&row.updated_at) url+='&updated_at=eq.'+encodeURIComponent(row.updated_at);
+      if(!row){
+        const pr=await fetch(`${_SB_URL}/rest/v1/crm_data`,{method:'POST',headers:H,body:JSON.stringify({id:'alianca',data:payload})});
+        if(!pr.ok) throw new Error('HTTP '+pr.status+' ao criar');
+      } else {
+        const r=await fetch(url,{method:'PATCH',headers:{...H,'Prefer':'return=representation'},body:JSON.stringify({data:payload,updated_at:new Date().toISOString()})});
+        if(!r.ok) throw new Error('HTTP '+r.status+' ao gravar');
+        let txt=''; try{ txt=await r.text(); }catch(e){}
+        let arr=null; try{ arr=txt?JSON.parse(txt):null; }catch(e){}
+        if(Array.isArray(arr)&&arr.length===0){ continue; }   // alguém gravou antes: lê de novo e junta
       }
-    }catch(e){}
-    if(manual) toast('✅ Dados sincronizados!');
-    console.log('☁️ Supabase OK · ts='+DB._ts);
+      _ultimoHashEnvio=hash;
+      try{
+        const hoje=new Date().toISOString().slice(0,10);
+        if(toArr(DB.empresas).length && localStorage.getItem('crm_bkp_dia')!==hoje){
+          const rb=await fetch(`${_SB_URL}/rest/v1/crm_data`,{method:'POST',headers:{...H,'Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({id:'bkp_'+hoje,data:payload})});
+          if(rb.ok) localStorage.setItem('crm_bkp_dia',hoje);
+        }
+      }catch(e){}
+      if(manual) toast('✅ Dados sincronizados!');
+      console.log('☁️ Supabase OK · ts='+DB._ts);
+      if(_cntAntes!==_cnt()){ try{ _reRenderAll(); }catch(e){} }
+      return;
+    }
+    throw new Error('conflito de gravação, tente de novo');
   } catch(e){
     console.error('Supabase enviar:', e.message);
     if(manual) toast('❌ Erro ao sincronizar: '+e.message);
-  }
+  } finally { _enviando=false; }
 }
 
 // ── Merge inteligente: une local + nuvem sem perder dados ──
 // ── e respeita deleções via tombstones ──────────────────────
-function mergeDB(local, nuvem){
+function mergeDB(local, nuvem, opts){
+  opts=opts||{}; const pl=!!opts.preferLocal;
   // Tombstones = IDs que foram apagados (não devem voltar)
   if(!DB._deleted) DB._deleted={};
   if(nuvem._deleted){
@@ -7419,7 +7433,7 @@ function mergeDB(local, nuvem){
   camposArray.forEach(k=>{
     const locArr=toArr(local[k]);
     if(nuvem[k]===undefined||nuvem[k]===null) return;
-    const nuvArr=toArr(nuvem[k]).filter(x=>x&&typeof x==='object');
+    const nuvArr=toArr(nuvem[k]).filter(x=>x&&(typeof x==='object'||typeof x==='string'));
     if(!Array.isArray(local[k])) local[k]=toArr(local[k]);
 
     if(nuvArr.length===0 && locArr.length>0){
@@ -7427,10 +7441,18 @@ function mergeDB(local, nuvem){
     }
 
     // Filtra itens apagados dos dois lados
-    const nuvFiltrado=nuvArr.filter(x=>!deleted[x.id]);
-    const idsNuvem=new Set(nuvFiltrado.map(x=>x.id));
+    const kid=x=>typeof x==='string'?x:x.id;
+    const apagado=x=>typeof x!=='string'&&(typeof x.id==='number'||/^\d+$/.test(String(x.id)))&&Number(x.id)>=1e12&&deleted[x.id];
+    if(pl){
+      const loc=locArr.filter(x=>x&&!apagado(x));
+      const idsLoc=new Set(loc.map(kid));
+      local[k]=[...loc, ...nuvArr.filter(x=>!idsLoc.has(kid(x))&&!apagado(x))];
+      return;
+    }
+    const nuvFiltrado=nuvArr.filter(x=>!apagado(x));
+    const idsNuvem=new Set(nuvFiltrado.map(kid));
     // Pega itens locais que não estão na nuvem E não foram apagados
-    const somenteLocal=locArr.filter(x=>!idsNuvem.has(x.id)&&!deleted[x.id]);
+    const somenteLocal=locArr.filter(x=>x&&!idsNuvem.has(kid(x))&&!apagado(x));
     local[k]=[...nuvFiltrado, ...somenteLocal];
   });
 
@@ -7439,7 +7461,7 @@ function mergeDB(local, nuvem){
     const locObj=local[k]||{};
     const nuvObj=nuvem[k];
     if(!nuvObj) return;
-    Object.keys(nuvObj).forEach(chave=>{ locObj[chave]=nuvObj[chave]; });
+    Object.keys(nuvObj).forEach(chave=>{ if(pl&&locObj[chave]!==undefined) return; locObj[chave]=nuvObj[chave]; });
     local[k]=locObj;
   });
 
@@ -7457,12 +7479,12 @@ function mergeDB(local, nuvem){
     });
   }
 
-  if(nuvem._users?.length){
+  if(!pl&&nuvem._users?.length){
     USERS.length=0;
     nuvem._users.forEach(u=>USERS.push(u));
   }
 
-  local._ts=nuvem._ts;
+  if(!pl) local._ts=nuvem._ts;
   return local;
 }
 
