@@ -1112,6 +1112,18 @@ function toObj(v){
   if(typeof v==='string'){ try{ v=JSON.parse(v); }catch(e){ return {}; } }
   return (v&&typeof v==='object'&&!Array.isArray(v))?v:{};
 }
+// ══════ PROTEÇÃO DE DADOS ══════
+const CRM_KEYS=['empresas','contatos','deals','stages','tasks','contratos','os','agenda','cameras','alertas','notifs','wa','feed','movs','tecnicos','cfgN','waTpls','equips','feedbacks','orcamentos','metas','cobrancas','comprasClientes','historico','propostas','lembretes','rascunhos','emailTpls','waCfg','adminCfg','autoMsg'];
+const _STAGES_PADRAO=[{n:'Prospecção',c:'#0057FF'},{n:'Qualificação',c:'#8b5cf6'},{n:'Proposta',c:'#f59e0b'},{n:'Negociação',c:'#ef4444'},{n:'🏆 Fechado',c:'#00C48C'}];
+// Garante que nada falte (listas, pipeline, agenda) — evita telas vazias/quebradas
+function garantirEstrutura(){
+  ['empresas','contatos','deals','tasks','contratos','os','cameras','alertas','notifs','wa','feed','movs','tecnicos','orcamentos','metas','cobrancas','propostas','lembretes','rascunhos'].forEach(k=>{ DB[k]=toArr(DB[k]); });
+  ['equips','feedbacks','comprasClientes','historico'].forEach(k=>{ DB[k]=toObj(DB[k]); });
+  if(!Array.isArray(DB.stages)||DB.stages.length<2||DB.stages.some(x=>!x||!x.n)) DB.stages=JSON.parse(JSON.stringify(_STAGES_PADRAO));
+  const ag=toObj(DB.agenda); DB.agenda={h:toArr(ag.h),s:toArr(ag.s)};
+  DB.deals.forEach(d=>{ if(d&&(typeof d.stage!=='number'||d.stage<0||d.stage>=DB.stages.length)) d.stage=Math.min(Math.max(parseInt(d.stage)||0,0),DB.stages.length-1); });
+}
+function _safe(list){ list.forEach(f=>{ try{ if(typeof f==='function') f(); }catch(e){ console.error('Erro ao desenhar '+(f&&f.name)+':',e); } }); }
 const _SB_URL = 'https://yiauzqmjuejxkdezurtu.supabase.co';
 const _SB_KEY = 'sb_publishable_lQ_JxlJ92yZNuujGmJXzfg_tXsKs79c';
 
@@ -1407,8 +1419,7 @@ function restaurarNaLogin(input){
       if(!p.empresas&&!p.contratos){alert('❌ Arquivo inválido! Use um backup .json gerado pelo CRM.');return;}
       const n=p.empresas?.length||0;
       if(!confirm(`Restaurar backup?\n\n📊 ${n} clientes encontrados\n\nClique OK para restaurar e fazer login automaticamente.`)){input.value='';return;}
-      ['empresas','contatos','deals','stages','tasks','contratos','os','agenda',
-       'cameras','alertas','notifs','wa','feed','movs','tecnicos','cfgN','waTpls','equips','feedbacks','propostas','historico','lembretes','rascunhos','emailTpls','waCfg','adminCfg'].forEach(k=>{if(p[k]!==undefined)DB[k]=p[k];});
+      CRM_KEYS.forEach(k=>{if(p[k]!==undefined)DB[k]=p[k];});
       if(p._users?.length){USERS.length=0;p._users.forEach(u=>USERS.push(u));}
       localStorage.setItem('alianca_crm_dados',JSON.stringify(p));
       alert(`✅ Backup restaurado! ${n} clientes recuperados.\n\nFaça login normalmente agora.`);
@@ -5742,9 +5753,7 @@ function autoSave(){
 function salvarLocal(){
   try {
     const p = {_ts:Date.now()};
-    ['empresas','contatos','deals','stages','tasks','contratos','os','agenda',
-     'cameras','alertas','notifs','wa','feed','movs','tecnicos','cfgN','waTpls',
-     'equips','feedbacks','orcamentos','metas','cobrancas','comprasClientes','historico','propostas'].forEach(k=>{if(DB[k]!==undefined)p[k]=DB[k];});
+    CRM_KEYS.forEach(k=>{if(DB[k]!==undefined)p[k]=DB[k];});
     p._users        = USERS.map(u=>({...u}));
     p._deleted      = DB._deleted||{};
     p._deletedNomes = DB._deletedNomes||{};
@@ -5761,13 +5770,12 @@ function carregarLocal(){
     const raw = localStorage.getItem(STORAGE_KEY);
     if(!raw) return false;
     const p = JSON.parse(raw);
-    ['empresas','contatos','deals','stages','tasks','contratos','os','agenda',
-     'cameras','alertas','notifs','wa','feed','movs','tecnicos','cfgN','waTpls',
-     'equips','feedbacks','orcamentos','metas','cobrancas','comprasClientes','historico','propostas'].forEach(k=>{if(p[k]!==undefined)DB[k]=p[k];});
+    CRM_KEYS.forEach(k=>{if(p[k]!==undefined)DB[k]=p[k];});
     if(p._users?.length){ USERS.length=0; p._users.forEach(u=>USERS.push(u)); }
     if(p._deleted)      DB._deleted=p._deleted;
     if(p._deletedNomes) DB._deletedNomes=p._deletedNomes;
     if(p._ts)           DB._ts=p._ts;
+    garantirEstrutura();
     return true;
   } catch(e){ return false; }
 }
@@ -5776,8 +5784,7 @@ function carregarLocal(){
 function exportarBackup(){
   try {
     const p = {_ts:Date.now(),_versao:'4.0',_empresa:'Aliance CRM'};
-    ['empresas','contatos','deals','stages','tasks','contratos','os','agenda',
-     'cameras','alertas','notifs','wa','feed','movs','tecnicos','cfgN','waTpls','equips','feedbacks'].forEach(k=>{if(DB[k]!==undefined)p[k]=DB[k];});
+    CRM_KEYS.forEach(k=>{if(DB[k]!==undefined)p[k]=DB[k];});
     p._users = USERS.map(u=>({...u}));
     const blob = new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
     const a=document.createElement('a');
@@ -5795,10 +5802,9 @@ function importarBackup(input){
       const p=JSON.parse(e.target.result);
       if(!p.empresas&&!p.contratos){toast('❌ Arquivo inválido!');return;}
       if(!confirm(`Importar backup?\n\n${p.empresas?.length||0} empresas\n${p.contratos?.length||0} contratos\n\n⚠️ Dados atuais serão substituídos!`)){input.value='';return;}
-      ['empresas','contatos','deals','stages','tasks','contratos','os','agenda',
-       'cameras','alertas','notifs','wa','feed','movs','tecnicos','cfgN','waTpls','equips','feedbacks'].forEach(k=>{if(p[k]!==undefined)DB[k]=p[k];});
+      CRM_KEYS.forEach(k=>{if(p[k]!==undefined)DB[k]=p[k];});
       if(p._users?.length){USERS.length=0;p._users.forEach(u=>USERS.push(u));}
-      salvarLocal(); _reRenderAll();
+      garantirEstrutura(); salvarLocal(); _reRenderAll();
       toast('✅ Backup importado!');
     } catch(err){ toast('❌ Erro: '+err.message); }
     input.value='';
@@ -5839,11 +5845,11 @@ function jbStatus(){} function jbConectar(){} function jbSincronizar(){} functio
 function jbIniciarSyncAuto(){}
 
 function _reRenderAll(){
-  rTopCli();rPipeline();rClientes();rCentral();rOS();rTasks();
-  rContratos();rAgenda();rEquipe();rFinanceiro();rCobrancas();rNotifs();
-  rWA();rFunil();rResumo();rCfgNotifs();rTecnicos();rUsuarios();rMapa();rInteligencia();
+  garantirEstrutura();
+  _safe([rTopCli,rPipeline,rClientes,rCentral,rOS,rTasks,rContratos,rAgenda,rEquipe,rFinanceiro,rCobrancas,rNotifs,
+         rWA,rFunil,rResumo,rCfgNotifs,rTecnicos,rUsuarios,rMapa,rInteligencia,rPropostas,rDashMetas,rDashContratosTipo,rDashVendas,renderSeletorMes]);
   ['ch-rec','ch-fin','ch-ano','ch-cob','ch-eq','ch-pie'].forEach(k=>{if(charts[k]){charts[k].destroy();delete charts[k];}});
-  setTimeout(initCharts,200); updAll(); atualizarBackupStats();
+  setTimeout(initCharts,200); try{updAll();}catch(e){console.error(e);} try{atualizarBackupStats();}catch(e){}
 }
 
 
@@ -7336,7 +7342,7 @@ async function recuperarClientes(silent){
   }
   if(!silent && !confirm('Encontrei dados em: '+best.src+'\n\n'+toArr(best.d.empresas).length+' clientes · '+toArr(best.d.contratos).length+' contratos · '+toArr(best.d.deals).length+' deals\n\nRestaurar agora?')) return false;
   ['empresas','contatos','deals','stages','tasks','contratos','os','agenda','movs','tecnicos','orcamentos','metas','cobrancas','propostas','equips','feedbacks','historico','comprasClientes','lembretes','rascunhos','adminCfg'].forEach(k=>{ if(best.d[k]!==undefined && (!Array.isArray(best.d[k])||best.d[k].length>=toArr(DB[k]).length)) DB[k]=best.d[k]; });
-  DB._deleted={}; DB._ts=Date.now(); _nuvemCarregada=true;
+  garantirEstrutura(); DB._deleted={}; DB._ts=Date.now(); _nuvemCarregada=true;
   salvarLocal();
   try{ await jbEnviar(false); }catch(e){}
   try{ _reRenderAll(); updAll(); }catch(e){}
@@ -7518,7 +7524,9 @@ async function jbReceber(){
     }
 
     // Nuvem mais nova — merge inteligente (nunca apaga dados locais)
+    try{ const _prev=localStorage.getItem(STORAGE_KEY); if(_prev&&_prev.length>200) localStorage.setItem('alianca_crm_prev',_prev); }catch(e){}
     mergeDB(DB, p);
+    garantirEstrutura();
     _nuvemCarregada=true;
     try{ sincronizarPropostasAprovadas(true); }catch(e){}
     salvarLocal();
@@ -10987,11 +10995,9 @@ function initApp(){
       setInterval(async()=>{ if(modoBackend) await carregarTodosDados().then(()=>updAll()).catch(()=>{}); }, 30000);
     });
   } else {
-    carregarLocal();
-    rTopCli();rPipeline();rClientes();rCentral();rOS();rTasks();
-    rContratos();rAgenda();rEquipe();rFinanceiro();rCobrancas();rNotifs();
-    rWA();rFunil();rResumo();rCfgNotifs();rTecnicos();rUsuarios();rMapa();
-    rInteligencia(); rAdminPanel();
+    carregarLocal(); garantirEstrutura();
+    _safe([rTopCli,rPipeline,rClientes,rCentral,rOS,rTasks,rContratos,rAgenda,rEquipe,rFinanceiro,rCobrancas,rNotifs,
+           rWA,rFunil,rResumo,rCfgNotifs,rTecnicos,rUsuarios,rMapa,rInteligencia,rAdminPanel]);
     setTimeout(initCharts,300);
     setInterval(()=>salvarLocal(), 30000);
   }
