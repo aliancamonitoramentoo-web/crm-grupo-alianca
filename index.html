@@ -398,6 +398,7 @@ tr:hover td{background:rgba(255,255,255,.017);}
   <div class="tb">
     <button id="mob-menu-btn" onclick="toggleSidebar()" style="display:none;background:transparent;border:none;color:var(--t1);font-size:22px;cursor:pointer;padding:4px 8px;margin-right:6px;border-radius:7px">☰</button>
     <div class="tbt"><em>Aliance</em> — <span id="pgt">Dashboard</span></div>
+    <div id="mes-bar" style="display:flex;align-items:center;gap:5px;margin-left:auto"></div>
     <div class="tcl" id="clk">--:--:--</div>
   </div>
   <div class="cnt">
@@ -423,7 +424,7 @@ tr:hover td{background:rgba(255,255,255,.017);}
   </div>
 
   <div class="card">
-    <div class="ch"><span class="ct">🏆 Resumo de Vendas e Propostas</span><span class="pill pg2">Tudo que vendi</span></div>
+    <div class="ch"><span class="ct">🏆 Resumo de Vendas e Propostas</span><span class="pill pg2" id="dash-vendas-mes">Mês</span></div>
     <div class="cb" id="dash-vendas"><div class="empty"><div class="ei">🏆</div><div class="et">Sem vendas ainda</div></div></div>
   </div>
 
@@ -1595,20 +1596,64 @@ function rFeed(){
 
 // ── KPI ───────────────────────────────────
 // ── Cálculo central de receita — usado em todo o sistema ──
+// ══════ CONTROLE POR MÊS ══════
+const _MESES=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+function mesHoje(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+var _mesSel = mesHoje();
+function mesDeTexto(t){
+  t=String(t||''); let m=t.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if(m) return m[3]+'-'+m[2].padStart(2,'0');
+  m=t.match(/(\d{4})-(\d{2})-\d{2}/); if(m) return m[1]+'-'+m[2];
+  return '';
+}
+function nomeMes(m){ const [a,n]=String(m).split('-'); return (_MESES[(+n)-1]||m)+'/'+a; }
+// Marca cada venda / lançamento / contrato com o mês a que pertence (só marca o que ainda não tem)
+function carimbarMeses(){
+  const hoje=mesHoje(); let ch=false;
+  toArr(DB.movs).forEach(m=>{ if(m&&!m.mes){ m.mes=mesDeTexto(m.ref)||mesDeTexto(m.desc)||hoje; ch=true; } });
+  const ult=DB.stages.length-1;
+  toArr(DB.deals).forEach(d=>{ if(d&&d.stage===ult&&!d.cancelado&&!d.mes){
+      const pr=toArr(DB.propostas).find(p=>p.id===d.propostaId);
+      d.mes=(pr&&mesDeTexto(pr.aprovadoEm))||hoje; ch=true; } });
+  toArr(DB.contratos).forEach(c=>{ if(c&&!c.mes){ c.mes=mesDeTexto(c.ini)||hoje; ch=true; } });
+  toArr(DB.propostas).forEach(p=>{ if(p&&(p.status==='aprovada'||p.status==='rejeitada')&&!p.mesDec){
+      p.mesDec=mesDeTexto(p.aprovadoEm)||mesDeTexto(p.rejeitadoEm)||hoje; ch=true; } });
+  return ch;
+}
+function listarMeses(){
+  const set=new Set([mesHoje(),_mesSel]);
+  [...toArr(DB.movs),...toArr(DB.deals),...toArr(DB.contratos)].forEach(x=>{ if(x&&x.mes) set.add(x.mes); });
+  toArr(DB.propostas).forEach(x=>{ if(x&&x.mesDec) set.add(x.mesDec); });
+  return [...set].sort().reverse();
+}
+function renderSeletorMes(){
+  const el=$('mes-bar'); if(!el) return;
+  const ms=listarMeses();
+  el.innerHTML=`<button class="btn bgh sm" onclick="mudarMes(-1)" title="Mês anterior">◀</button>
+    <select class="fc" id="mes-sel" onchange="mudarMes(this.value)" style="width:auto;padding:4px 8px;font-size:12px;font-weight:700">${ms.map(m=>`<option value="${m}"${m===_mesSel?' selected':''}>📅 ${nomeMes(m)}</option>`).join('')}</select>
+    <button class="btn bgh sm" onclick="mudarMes(1)" title="Próximo mês">▶</button>`;
+}
+function mudarMes(v){
+  if(v===-1||v===1){ const [a,n]=_mesSel.split('-').map(Number); const d=new Date(a,n-1+v,1); v=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+  _mesSel=v; renderSeletorMes();
+  try{ _reRenderAll(); }catch(e){ updAll(); }
+}
 function calcReceita(){
   // 1. Contratos ativos
-  const contratosAtivos=DB.contratos.filter(c=>c.s==='at');
+  carimbarMeses();
+  const contratosAtivos=DB.contratos.filter(c=>c.s==='at'&&(c.mes||'0')<=_mesSel);
   const recContratos=contratosAtivos.reduce((a,c)=>a+parseR(c.val),0);
 
   // 2. Entradas no financeiro (vendas fechadas, manuais)
   //    tipo:'estorno' é correção de receita — NÃO é despesa
-  const entradas=DB.movs.filter(m=>m.tipo==='in').reduce((a,m)=>a+parseR(m.val),0);
-  const saidas=DB.movs.filter(m=>m.tipo==='out').reduce((a,m)=>a+parseR(m.val),0);
-  const estornos=DB.movs.filter(m=>m.tipo==='estorno').reduce((a,m)=>a+parseR(m.val),0);
+  const movsM=DB.movs.filter(m=>m.mes===_mesSel);
+  const entradas=movsM.filter(m=>m.tipo==='in').reduce((a,m)=>a+parseR(m.val),0);
+  const saidas=movsM.filter(m=>m.tipo==='out').reduce((a,m)=>a+parseR(m.val),0);
+  const estornos=movsM.filter(m=>m.tipo==='estorno').reduce((a,m)=>a+parseR(m.val),0);
 
   // 3. Deals fechados NÃO cancelados
   const dealsFechados=DB.deals.filter(d=>
-    d.stage===DB.stages.length-1 && d.lancado && !d.cancelado
+    d.stage===DB.stages.length-1 && d.lancado && !d.cancelado && d.mes===_mesSel
   );
   const recDeals=dealsFechados.reduce((a,d)=>a+parseR(d.val),0);
 
@@ -1630,11 +1675,13 @@ function calcReceita(){
 
 function rDashVendas(){
   const el=$('dash-vendas'); if(!el) return;
+  carimbarMeses();
+  const pm=$('dash-vendas-mes'); if(pm) pm.textContent='📅 '+nomeMes(_mesSel);
   const props=toArr(DB.propostas);
   const soma=l=>l.reduce((a,p)=>a+totalProposta(p),0);
-  const apr=props.filter(p=>p.status==='aprovada'), rej=props.filter(p=>p.status==='rejeitada'),
+  const apr=props.filter(p=>p.status==='aprovada'&&p.mesDec===_mesSel), rej=props.filter(p=>p.status==='rejeitada'&&p.mesDec===_mesSel),
         abe=props.filter(p=>p.status!=='aprovada'&&p.status!=='rejeitada');
-  const fechados=DB.deals.filter(d=>d.stage===DB.stages.length-1&&d.lancado&&!d.cancelado);
+  const fechados=DB.deals.filter(d=>d.stage===DB.stages.length-1&&d.lancado&&!d.cancelado&&d.mes===_mesSel);
   const totVend=fechados.reduce((a,d)=>a+parseR(d.val),0);
   const decididas=apr.length+rej.length, conv=decididas?Math.round(apr.length/decididas*100):0;
   const box=(t,v,sub,c)=>`<div style="background:var(--s2);border:1px solid var(--bd);border-top:3px solid ${c};border-radius:10px;padding:12px"><div style="font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:.8px">${t}</div><div style="font-size:21px;font-weight:900;margin:3px 0">${v}</div><div style="font-size:11px;color:var(--t3)">${sub}</div></div>`;
@@ -1753,6 +1800,7 @@ function updKPI(){
   setTimeout(rDashMetas, 50);
   setTimeout(rDashContratosTipo, 50);
   setTimeout(rDashVendas, 60);
+  setTimeout(renderSeletorMes, 70);
 }
 
 function updBars(){
@@ -1853,11 +1901,12 @@ function advDeal(id,dir){
 
 function rPipeline(){
   const b=$('pipe-board');if(!b)return;
+  carimbarMeses();
   const adm=isAdmin();
   const ultimoStage=DB.stages.length-1;
   b.innerHTML=DB.stages.map((sg,si)=>{
     const isFechado=si===ultimoStage;
-    let deals=DB.deals.filter(d=>d.stage===si&&!d.cancelado);
+    let deals=DB.deals.filter(d=>d.stage===si&&!d.cancelado&&(!isFechado||d.mes===_mesSel));
     if(_pf)deals=deals.filter(d=>d.tag===_pf);
     const tot=deals.reduce((a,d)=>a+parseR(d.val),0);
     const cancelados=DB.deals.filter(d=>d.stage===si&&d.cancelado);
@@ -2972,7 +3021,8 @@ function rFinanceiro(){
   set('fin-s', fmtR(r.saldo));
   set('fin-sd', r.saldo>=0?'↑ positivo':'↓ negativo');
 
-  m.innerHTML=DB.movs.length?DB.movs.map((mv,i)=>{
+  const movsMes=DB.movs.filter(x=>x.mes===_mesSel);
+  m.innerHTML=movsMes.length?movsMes.map((mv,i)=>{
     const isEstorno=mv.tipo==='estorno';
     const isIn=mv.tipo==='in';
     const isOut=mv.tipo==='out';
@@ -2994,6 +3044,7 @@ function rFinanceiro(){
     </div>`;
   }).join('')+`
     <div style="background:var(--s2);border-radius:9px;padding:10px;margin-top:10px">
+      <div style="font-size:11px;font-weight:700;color:var(--gold);margin-bottom:6px">📅 ${nomeMes(_mesSel)}</div>
       <div style="display:flex;justify-content:space-between;margin-bottom:4px">
         <span style="font-size:11px;color:var(--t3)">Entradas</span>
         <span style="color:var(--green);font-weight:700">${fmtR(r.entradas)}</span>
@@ -7303,6 +7354,7 @@ async function jbEnviar(manual=false){
     }
     DB._ts = Date.now();
     salvarLocal();
+    carimbarMeses();
     const payload={
       empresas:toArr(DB.empresas), contatos:toArr(DB.contatos), deals:toArr(DB.deals),
       contratos:toArr(DB.contratos), os:toArr(DB.os), tasks:toArr(DB.tasks),
