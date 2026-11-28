@@ -6294,7 +6294,10 @@ function rPropostas(){
 
 function novaPropostaModal(idx){
   const p=idx!==undefined?DB.propostas[idx]:null;
-  const empOpts=DB.empresas.length?DB.empresas.map(e=>`<option${p?.cliente===e.nome?' selected':''}>${e.nome}</option>`).join(''):'<option>Cadastre clientes primeiro</option>';
+  const _nomes=[]; [...toArr(DB.empresas),...toArr(DB.contatos)].forEach(e=>{const n=(e&&e.nome||'').trim(); if(n&&!_nomes.some(x=>x.toLowerCase()===n.toLowerCase())) _nomes.push(n);});
+  if(p?.cliente&&!_nomes.some(x=>x.toLowerCase()===String(p.cliente).trim().toLowerCase())) _nomes.unshift(p.cliente);
+  _nomes.sort((a,b)=>a.localeCompare(b,'pt-BR'));
+  const empOpts=_nomes.length?_nomes.map(n=>`<option${p?.cliente===n?' selected':''}>${n}</option>`).join(''):'<option value="">Cadastre clientes primeiro</option>';
   $('mod-title').textContent=p?'✏️ Editar Proposta':'📑 Nova Proposta Comercial';
   $('mod-body').innerHTML=`
     <div class="fg2">
@@ -6364,7 +6367,7 @@ function rejeitarProposta(i){
   adicionarEvento(DB.propostas[i].cliente,'proposta',`Proposta rejeitada: ${DB.propostas[i].titulo}`,'❌');
   rPropostas(); autoSave(); toast('❌ Proposta marcada como rejeitada.');
 }
-function delProposta(i){ if(!confirm('Remover proposta?')) return; DB.propostas.splice(i,1); rPropostas(); autoSave(); toast('Proposta removida!'); }
+function delProposta(i){ if(!confirm('Remover proposta?')) return; const _id=DB.propostas[i]&&DB.propostas[i].id; DB.propostas.splice(i,1); if(_id) registrarDelecao(_id); rPropostas(); autoSave(); toast('Proposta removida!'); }
 
 let _prItens=[];
 function addItemProposta(item){
@@ -7240,7 +7243,7 @@ async function jbEnviar(manual=false){
       contratos:toArr(DB.contratos), os:toArr(DB.os), tasks:toArr(DB.tasks),
       equips:toObj(DB.equips), orcamentos:toArr(DB.orcamentos), metas:toArr(DB.metas),
       cobrancas:toArr(DB.cobrancas), comprasClientes:toObj(DB.comprasClientes),
-      tecnicos:toArr(DB.tecnicos), movs:toArr(DB.movs), historico:toObj(DB.historico),
+      tecnicos:toArr(DB.tecnicos), movs:toArr(DB.movs), propostas:toArr(DB.propostas), historico:toObj(DB.historico),
       _users:USERS.map(u=>({...u})), _deleted:toObj(DB._deleted), _deletedNomes:toObj(DB._deletedNomes),
       _ts:DB._ts
     };
@@ -7280,7 +7283,7 @@ function mergeDB(local, nuvem){
   const deleted=DB._deleted;
 
   const camposArray=['empresas','contatos','deals','contratos','os','tasks',
-                     'orcamentos','metas','cobrancas','tecnicos','movs'];
+                     'orcamentos','metas','cobrancas','tecnicos','movs','propostas'];
   camposArray.forEach(k=>{
     const locArr=toArr(local[k]);
     if(nuvem[k]===undefined||nuvem[k]===null) return;
