@@ -6320,45 +6320,44 @@ function novaPropostaModal(idx){
   $('MOD').classList.add('open');
 }
 function editarProposta(i){ novaPropostaModal(i); }
+function totalProposta(p){
+  const sub=toArr(p.itens).reduce((a,it)=>a+(parseFloat(it.qtd)||1)*(parseFloat(it.preco)||0),0);
+  const t=sub-(parseFloat(p.desconto)||0);   // desconto em R$
+  return Math.max(0,Math.round(t));
+}
+// Garante que TODA proposta aprovada exista no Pipeline (Fechado) e no Financeiro, sem duplicar
+function sincronizarPropostasAprovadas(silent){
+  let n=0;
+  toArr(DB.propostas).filter(p=>p&&p.status==='aprovada').forEach(p=>{
+    const tot=totalProposta(p);
+    let d=DB.deals.find(x=>x.propostaId===p.id) ||
+          DB.deals.find(x=>!x.propostaId&&x.emp===p.cliente&&x.lancado&&!x.cancelado&&(parseR(x.val)===tot||parseR(x.val)===0));
+    if(d){ if(d.propostaId!==p.id||parseR(d.val)!==tot){ d.propostaId=p.id; d.val=String(tot); d.stage=DB.stages.length-1; d.lancado=true; n++; } }
+    else if(!(DB._deleted&&DB._deleted[p.id+'_deal'])){
+      DB.deals.push({id:uid(),emp:p.cliente,val:String(tot),tag:'sv',stage:DB.stages.length-1,
+        ini:(p.cliente||'GA').substring(0,2).toUpperCase(),cor:(DB.empresas.find(e=>e.nome===p.cliente)||{}).cor||avc(DB.deals.length),
+        lancado:true,propostaId:p.id}); n++;
+    }
+    const desc=`✅ Proposta aprovada — ${p.cliente}: ${p.titulo}`;
+    let m=DB.movs.find(x=>x.propostaId===p.id)||DB.movs.find(x=>!x.propostaId&&x.desc===desc);
+    if(m){ if(m.propostaId!==p.id||parseR(m.val)!==tot){ m.propostaId=p.id; m.val=String(tot); n++; } }
+    else { DB.movs.unshift({id:uid(),tipo:'in',val:String(tot),desc,ref:'Proposta aprovada em '+(p.aprovadoEm||''),propostaId:p.id}); n++; }
+  });
+  if(n){ autoSave(); try{rPipeline();rFinanceiro();updKPI();}catch(e){} if(!silent) toast('🔄 '+n+' ajuste(s) de propostas aprovadas no Pipeline/Financeiro'); }
+  return n;
+}
 function aprovarProposta(i){
   const p=DB.propostas[i]; if(!p) return;
   p.status='aprovada';
   p.aprovadoEm=new Date().toLocaleString('pt-BR');
-
-  const total=p.itens.reduce((a,it)=>a+(it.qtd*it.preco),0);
-  const desc=p.desconto||0;
-  const totalFinal=Math.round(total*(1-desc/100));
-
-  // 1. Lança no Pipeline como FECHADO (último estágio)
-  const corDeal=DB.empresas.find(e=>e.nome===p.cliente)?.cor||avc(DB.deals.length);
-  const deal={
-    id:uid(), emp:p.cliente, val:String(totalFinal),
-    tag:'sv', stage:DB.stages.length-1,
-    ini:(CU?.nome||'GA').substring(0,2).toUpperCase(),
-    cor:corDeal, lancado:true
-  };
-  DB.deals.push(deal);
-
-  // 2. Lança no Financeiro como entrada
-  DB.movs.unshift({
-    id:uid(), tipo:'in',
-    val:String(totalFinal),
-    desc:`✅ Proposta aprovada — ${p.cliente}: ${p.titulo}`,
-    ref:`Proposta aprovada em ${new Date().toLocaleDateString('pt-BR')}`
-  });
-
-  // 3. Registra histórico e feed
+  const totalFinal=totalProposta(p);
   adicionarEvento(p.cliente,'venda',`Proposta aprovada: ${p.titulo} — ${fmtR(totalFinal)}`,'✅');
   addFeed('✅','rgba(0,217,126,.12)',`Proposta aprovada: ${p.cliente} — ${fmtR(totalFinal)}`);
   DB.notifs.unshift({ic:'🏆',t:`Proposta aprovada: ${p.cliente}`,sub:`${p.titulo} — ${fmtR(totalFinal)}`,time:nowStr(),tipo:'success'});
-
-  // 4. Atualiza tudo
+  sincronizarPropostasAprovadas(true);
   rPropostas(); rPipeline(); rFinanceiro(); rNotifs(); updKPI(); autoSave();
-
-  // Destrói e recria gráficos
   ['ch-rec','ch-fin','ch-ano'].forEach(k=>{if(charts[k]){charts[k].destroy();delete charts[k];}});
   setTimeout(initCharts,100);
-
   toast(`🏆 Proposta aprovada! ${fmtR(totalFinal)} lançado no Pipeline e no Financeiro!`);
 }
 
@@ -7443,6 +7442,7 @@ async function jbReceber(){
     // Nuvem mais nova — merge inteligente (nunca apaga dados locais)
     mergeDB(DB, p);
     _nuvemCarregada=true;
+    try{ sincronizarPropostasAprovadas(true); }catch(e){}
     salvarLocal();
 
     // Atualiza telas abertas
@@ -10921,6 +10921,7 @@ function initApp(){
   updAll();
   setInterval(updAll,15000);
   setTimeout(atualizarBackupStats,800);
+  setTimeout(()=>{ try{ sincronizarPropostasAprovadas(false); }catch(e){} },3000);
   setTimeout(()=>{ if(!toArr(DB.empresas).length) recuperarClientes(true); },6000);
   setTimeout(()=>{ if(!toArr(DB.empresas).length) recuperarClientes(true); },20000);
   window.addEventListener('beforeunload',()=>{ if(!modoBackend) salvarLocal(); });
