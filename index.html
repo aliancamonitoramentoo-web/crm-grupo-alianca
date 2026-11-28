@@ -303,6 +303,7 @@ tr:hover td{background:rgba(255,255,255,.017);}
       📥 Restaurar backup de dados (.json)
       <input type="file" accept=".json" style="display:none" onchange="restaurarNaLogin(this)">
     </label>
+    <button type="button" class="lbtn" style="margin-top:10px;background:transparent;border:1px solid var(--gold);color:var(--gold)" onclick="recuperarClientes(false)">🛟 Recuperar meus clientes</button>
     <div class="lhint">Problemas? Contate um administrador.</div>
   </div>
 </div>
@@ -5666,7 +5667,7 @@ function salvarLocal(){
     const p = {_ts:Date.now()};
     ['empresas','contatos','deals','stages','tasks','contratos','os','agenda',
      'cameras','alertas','notifs','wa','feed','movs','tecnicos','cfgN','waTpls',
-     'equips','feedbacks','orcamentos','metas','cobrancas','comprasClientes','historico'].forEach(k=>{if(DB[k]!==undefined)p[k]=DB[k];});
+     'equips','feedbacks','orcamentos','metas','cobrancas','comprasClientes','historico','propostas'].forEach(k=>{if(DB[k]!==undefined)p[k]=DB[k];});
     p._users        = USERS.map(u=>({...u}));
     p._deleted      = DB._deleted||{};
     p._deletedNomes = DB._deletedNomes||{};
@@ -5685,7 +5686,7 @@ function carregarLocal(){
     const p = JSON.parse(raw);
     ['empresas','contatos','deals','stages','tasks','contratos','os','agenda',
      'cameras','alertas','notifs','wa','feed','movs','tecnicos','cfgN','waTpls',
-     'equips','feedbacks','orcamentos','metas','cobrancas','comprasClientes','historico'].forEach(k=>{if(p[k]!==undefined)DB[k]=p[k];});
+     'equips','feedbacks','orcamentos','metas','cobrancas','comprasClientes','historico','propostas'].forEach(k=>{if(p[k]!==undefined)DB[k]=p[k];});
     if(p._users?.length){ USERS.length=0; p._users.forEach(u=>USERS.push(u)); }
     if(p._deleted)      DB._deleted=p._deleted;
     if(p._deletedNomes) DB._deletedNomes=p._deletedNomes;
@@ -7234,8 +7235,46 @@ function atualizarStatusJB(){
 // ── Recebe dados do JSONBin ───────────────────────
 // ── Supabase — Sincronização permanente ──────────
 
+var _nuvemCarregada=false;
+// ── RECUPERAÇÃO AUTOMÁTICA: procura dados neste aparelho e na nuvem e restaura o mais completo ──
+async function recuperarClientes(silent){
+  const score=o=>['empresas','contatos','contratos','deals','os','propostas','cobrancas'].reduce((a,k)=>a+toArr(o&&o[k]).length,0);
+  const cands=[];
+  try{
+    for(let i=0;i<localStorage.length;i++){
+      const k=localStorage.key(i); let v=localStorage.getItem(k);
+      if(!v||v.length<50||v[0]!=='{') continue;
+      try{ const o=JSON.parse(v); if(o&&Array.isArray(o.empresas)) cands.push({src:'este aparelho ('+k+')',d:o}); }catch(e){}
+    }
+  }catch(e){}
+  try{
+    const r=await fetch(`${_SB_URL}/rest/v1/crm_data?id=eq.alianca&select=data`,{headers:{'apikey':_SB_KEY,'Authorization':'Bearer '+_SB_KEY}});
+    if(r.ok){ const rows=await r.json(); if(rows&&rows[0]&&rows[0].data) cands.push({src:'nuvem',d:rows[0].data}); }
+  }catch(e){ console.warn('Recuperar: nuvem indisponível',e.message); }
+  cands.sort((a,b)=>score(b.d)-score(a.d));
+  const best=cands[0], atual=score(DB);
+  if(!best||score(best.d)<=atual){
+    if(!silent) alert('Não encontrei dados salvos para recuperar neste aparelho nem na nuvem.\n\nTente em outro computador/celular que já usava o CRM, ou restaure um backup .json.');
+    return false;
+  }
+  if(!silent && !confirm('Encontrei dados em: '+best.src+'\n\n'+toArr(best.d.empresas).length+' clientes · '+toArr(best.d.contratos).length+' contratos · '+toArr(best.d.deals).length+' deals\n\nRestaurar agora?')) return false;
+  ['empresas','contatos','deals','stages','tasks','contratos','os','agenda','movs','tecnicos','orcamentos','metas','cobrancas','propostas','equips','feedbacks','historico','comprasClientes','lembretes','rascunhos','adminCfg'].forEach(k=>{ if(best.d[k]!==undefined && (!Array.isArray(best.d[k])||best.d[k].length>=toArr(DB[k]).length)) DB[k]=best.d[k]; });
+  DB._deleted={}; DB._ts=Date.now(); _nuvemCarregada=true;
+  salvarLocal();
+  try{ await jbEnviar(false); }catch(e){}
+  try{ _reRenderAll(); updAll(); }catch(e){}
+  if(!silent) alert('✅ Dados recuperados e enviados para a nuvem! Entre no sistema normalmente.');
+  else toast('✅ Clientes recuperados automaticamente!');
+  return true;
+}
 async function jbEnviar(manual=false){
   try {
+    // PROTEÇÃO: nunca sobrescreve a nuvem com dados vazios antes de ter lido a nuvem
+    if(!_nuvemCarregada && !toArr(DB.empresas).length && !toArr(DB.contatos).length){
+      console.warn('⛔ Envio bloqueado: dados locais vazios e nuvem ainda não carregada');
+      if(manual) toast('⚠️ Aguarde carregar os dados da nuvem antes de sincronizar');
+      return;
+    }
     DB._ts = Date.now();
     salvarLocal();
     const payload={
@@ -7360,6 +7399,7 @@ async function jbReceber(){
     }
 
     const p=rows[0].data;
+    if(toArr(p.empresas).length||toArr(p.contatos).length) _nuvemCarregada=true;
 
     // Verifica se foi solicitado logout forçado
     if(p._force_logout && p._force_logout > (parseInt(localStorage.getItem('crm_force_logout_ts'))||0)){
@@ -7391,6 +7431,7 @@ async function jbReceber(){
 
     // Nuvem mais nova — merge inteligente (nunca apaga dados locais)
     mergeDB(DB, p);
+    _nuvemCarregada=true;
     salvarLocal();
 
     // Atualiza telas abertas
@@ -10869,6 +10910,8 @@ function initApp(){
   updAll();
   setInterval(updAll,15000);
   setTimeout(atualizarBackupStats,800);
+  setTimeout(()=>{ if(!toArr(DB.empresas).length) recuperarClientes(true); },6000);
+  setTimeout(()=>{ if(!toArr(DB.empresas).length) recuperarClientes(true); },20000);
   window.addEventListener('beforeunload',()=>{ if(!modoBackend) salvarLocal(); });
 
   // Inicia sincronização JSONBin
