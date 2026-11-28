@@ -7249,6 +7249,8 @@ async function recuperarClientes(silent){
   try{
     const r=await fetch(`${_SB_URL}/rest/v1/crm_data?id=eq.alianca&select=data`,{headers:{'apikey':_SB_KEY,'Authorization':'Bearer '+_SB_KEY}});
     if(r.ok){ const rows=await r.json(); if(rows&&rows[0]&&rows[0].data) cands.push({src:'nuvem',d:rows[0].data}); }
+    const rk=await fetch(`${_SB_URL}/rest/v1/crm_data?id=like.bkp_*&select=id,data`,{headers:{'apikey':_SB_KEY,'Authorization':'Bearer '+_SB_KEY}});
+    if(rk.ok){ (await rk.json()).forEach(x=>{ if(x&&x.data) cands.push({src:'backup da nuvem '+x.id.replace('bkp_',''),d:x.data}); }); }
   }catch(e){ console.warn('Recuperar: nuvem indisponível',e.message); }
   cands.sort((a,b)=>score(b.d)-score(a.d));
   const best=cands[0], atual=score(DB);
@@ -7269,7 +7271,7 @@ async function recuperarClientes(silent){
 async function jbEnviar(manual=false){
   try {
     // PROTEÇÃO: nunca sobrescreve a nuvem com dados vazios antes de ter lido a nuvem
-    if(!_nuvemCarregada && !toArr(DB.empresas).length && !toArr(DB.contatos).length){
+    if((!_nuvemCarregada || window._nuvemQtd>0) && !toArr(DB.empresas).length && !toArr(DB.contatos).length){
       console.warn('⛔ Envio bloqueado: dados locais vazios e nuvem ainda não carregada');
       if(manual) toast('⚠️ Aguarde carregar os dados da nuvem antes de sincronizar');
       return;
@@ -7302,6 +7304,15 @@ async function jbEnviar(manual=false){
         body:JSON.stringify({id:'alianca',data:payload})
       });
     }
+    try{
+      const hoje=new Date().toISOString().slice(0,10);
+      if(toArr(DB.empresas).length && localStorage.getItem('crm_bkp_dia')!==hoje){
+        const rb=await fetch(`${_SB_URL}/rest/v1/crm_data`,{method:'POST',
+          headers:{'Content-Type':'application/json','apikey':_SB_KEY,'Authorization':'Bearer '+_SB_KEY,'Prefer':'resolution=merge-duplicates,return=minimal'},
+          body:JSON.stringify({id:'bkp_'+hoje,data:payload})});
+        if(rb.ok) localStorage.setItem('crm_bkp_dia',hoje);
+      }
+    }catch(e){}
     if(manual) toast('✅ Dados sincronizados!');
     console.log('☁️ Supabase OK · ts='+DB._ts);
   } catch(e){
@@ -7398,7 +7409,8 @@ async function jbReceber(){
     }
 
     const p=rows[0].data;
-    if(toArr(p.empresas).length||toArr(p.contatos).length) _nuvemCarregada=true;
+    window._nuvemQtd=toArr(p.empresas).length+toArr(p.contatos).length;
+    if(window._nuvemQtd) _nuvemCarregada=true;
 
     // Verifica se foi solicitado logout forçado
     if(p._force_logout && p._force_logout > (parseInt(localStorage.getItem('crm_force_logout_ts'))||0)){
