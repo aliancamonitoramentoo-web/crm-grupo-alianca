@@ -1664,7 +1664,7 @@ function calcReceita(){
 
   // 3. Deals fechados NÃO cancelados
   const dealsFechados=DB.deals.filter(d=>
-    d.stage===DB.stages.length-1 && d.lancado && !d.cancelado && d.mes===_mesSel
+    d.stage===DB.stages.length-1 && !d.cancelado && d.mes===_mesSel
   );
   const recDeals=dealsFechados.reduce((a,d)=>a+parseR(d.val),0);
 
@@ -1692,7 +1692,7 @@ function rDashVendas(){
   const soma=l=>l.reduce((a,p)=>a+totalProposta(p),0);
   const apr=props.filter(p=>p.status==='aprovada'&&p.mesDec===_mesSel), rej=props.filter(p=>p.status==='rejeitada'&&p.mesDec===_mesSel),
         abe=props.filter(p=>p.status!=='aprovada'&&p.status!=='rejeitada');
-  const fechados=DB.deals.filter(d=>d.stage===DB.stages.length-1&&d.lancado&&!d.cancelado&&d.mes===_mesSel);
+  const fechados=DB.deals.filter(d=>d.stage===DB.stages.length-1&&!d.cancelado&&d.mes===_mesSel);
   const totVend=fechados.reduce((a,d)=>a+parseR(d.val),0);
   const decididas=apr.length+rej.length, conv=decididas?Math.round(apr.length/decididas*100):0;
   const box=(t,v,sub,c)=>`<div style="background:var(--s2);border:1px solid var(--bd);border-top:3px solid ${c};border-radius:10px;padding:12px"><div style="font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:.8px">${t}</div><div style="font-size:21px;font-weight:900;margin:3px 0">${v}</div><div style="font-size:11px;color:var(--t3)">${sub}</div></div>`;
@@ -5552,7 +5552,9 @@ Seja direto. Máximo 300 palavras.`;
 // URL do backend — troque pelo seu link do Railway quando fizer deploy
 // Em desenvolvimento local: http://localhost:3000
 // Em produção: https://seu-projeto.up.railway.app
-let API_URL = localStorage.getItem('alianca_api_url') || '';
+// Backend antigo DESATIVADO: ele zerava clientes/contratos/deals a cada 30s. A sincronização é feita só pelo Supabase.
+try{ localStorage.removeItem('alianca_api_url'); }catch(e){}
+let API_URL = '';
 // Auto-detecta URL do Railway
 if(!API_URL && window.location.hostname.includes('railway.app')){
   API_URL = window.location.origin;
@@ -5628,11 +5630,14 @@ async function carregarTodosDados(){
       api('GET','/notificacoes'),
       api('GET','/feed'),
     ]);
+    // Se QUALQUER resposta vier inválida, não mexe nos dados (antes virava lista vazia e apagava tudo)
+    if(![_c,_d,_ct,_os,_t,_eq,_fb,_nt,_fd].every(Array.isArray) || !_ag || !_fin) throw new Error('Resposta inválida do servidor — mantendo dados locais');
     const clientes=toArr(_c), deals=toArr(_d), contratos=toArr(_ct), os=toArr(_os), tarefas=toArr(_t),
           equips=toArr(_eq), feedbacks=toArr(_fb), notifs=toArr(_nt), feed=toArr(_fd);
     const _agO=toObj(_ag), agenda={h:toArr(_agO.h), s:toArr(_agO.s)};
     const fin=toObj(_fin); fin.movimentos=toArr(fin.movimentos);
 
+    if(!clientes.length && toArr(DB.empresas).length) throw new Error('Servidor sem clientes — mantendo dados locais');
     // Popula DB local com dados do servidor
     DB.empresas  = clientes.map(c=>({id:c.id,nome:c.nome,contato:c.contato||'',tel:c.tel||'',email:c.email||'',bairro:c.bairro||'',s:c.status||'at',val:0,cor:c.cor||'#f5a623',tag:c.tag||'mo',tipo:c.tipo||'pj',doc:c.doc||'',obs:c.obs||''}));
     DB.contatos  = clientes.map(c=>({id:c.id,tipo:c.tipo||'pj',nome:c.nome,doc:c.doc||'',cargo:c.cargo||'',emp:c.tipo==='pj'?c.nome:'',tel:c.tel||'',tel2:c.tel2||'',email:c.email||'',bairro:c.bairro||'',nasc:c.nasc||'',obs:c.obs||'',s:c.status||'at'}));
@@ -7449,7 +7454,8 @@ function mergeDB(local, nuvem, opts){
       local[k]=[...loc, ...nuvArr.filter(x=>!idsLoc.has(kid(x))&&!apagado(x))];
       return;
     }
-    const nuvFiltrado=nuvArr.filter(x=>!apagado(x));
+    const _locMap=new Map(locArr.filter(x=>x&&typeof x==='object').map(x=>[x.id,x]));
+    const nuvFiltrado=nuvArr.filter(x=>!apagado(x)).map(x=>(typeof x==='object'&&_locMap.has(x.id))?{..._locMap.get(x.id),...x}:x);
     const idsNuvem=new Set(nuvFiltrado.map(kid));
     // Pega itens locais que não estão na nuvem E não foram apagados
     const somenteLocal=locArr.filter(x=>x&&!idsNuvem.has(kid(x))&&!apagado(x));
