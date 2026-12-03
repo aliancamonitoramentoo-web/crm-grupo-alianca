@@ -286,6 +286,7 @@ tr:hover td{background:rgba(255,255,255,.017);}
 .nav-group .ni.on{border-left-color:var(--gold);}
 /* adm: oculta por padrão exceto nav-group (controlado por open/close) */
 .adm:not(.nav-group){display:none;}
+body.is-admin button.adm{display:inline-flex}
 </style>
 </head>
 <body>
@@ -1552,6 +1553,7 @@ function applyProfile(){
   $('srl').textContent=adm?'Sócio Administrador':'Colaborador';
   $('sbadge').style.display=adm?'inline-block':'none';
   // Mostra/oculta elementos de admin
+  document.body.classList.toggle('is-admin',!!adm);
   document.querySelectorAll('.adm').forEach(el=>{
     if(el.classList.contains('nav-group')){
       // nav-group: controla via maxHeight, não display
@@ -3183,11 +3185,7 @@ function rCobrancas(){
   }).join('');
 }
 
-function previaNovaCob(){
-  const n=parseInt($('nc-n')?.value)||1, val=Math.round(parseFloat($('nc-val')?.value)||0), v=$('nc-venc')?.value, el=$('nc-prev'); if(!el) return;
-  if(n<2||!val||!v){ el.innerHTML=''; return; }
-  el.innerHTML='<strong>Parcelas:</strong><br>'+dividirValor(val,n).map((x,i)=>`📅 ${i+1}/${n} — ${new Date(addMeses(v,i)+'T00:00:00').toLocaleDateString('pt-BR')} · ${fmtR(x)}`).join('<br>');
-}
+function previaNovaCob(){ peInit('nc-prev',Math.round(parseFloat($('nc-val')?.value)||0),parseInt($('nc-n')?.value)||1,$('nc-venc')?.value); }
 function novaCobranca(){
   const empOpts=DB.empresas.length
     ?'<option value="">— Selecione —</option>'+DB.empresas.map(e=>`<option>${e.nome}</option>`).join('')
@@ -3235,7 +3233,8 @@ function novaCobranca(){
     if(!DB.cobrancas) DB.cobrancas=[];
     const base={cliente:cli, descricao:desc, forma:($('nc-forma')?.value||''), obs:($('nc-obs')?.value||'').trim(), criadoEm:nowStr()};
     if(nParc>1){
-      DB.cobrancas.push(...gerarParcelas(base,val,nParc,venc));
+      if(!window._pe||window._pe.box!=='nc-prev'||window._pe.total!==val||window._pe.n!==nParc) previaNovaCob();
+      DB.cobrancas.push(...gerarParcelasCustom(base));
     } else {
       DB.cobrancas.push({id:uid(),...base,valor:val,vencimento:venc,parcela:'À vista',pago:false,pagoVal:0});
     }
@@ -3274,6 +3273,42 @@ function gerarParcelas(base,total,n,primeiroVenc){
   }
   return out;
 }
+// ══════ EDITOR DE PARCELAS (valores e datas livres; "70%" ou valor; o resto vai para as próximas) ══════
+function peSoma(a,b){ let t=0; for(let i=a;i<b;i++) t+=window._pe.vals[i]; return t; }
+function peInit(box,total,n,v){
+  const el=$(box); if(!el) return;
+  if(n<2||!total||!v){ window._pe=null; el.innerHTML=''; return; }
+  window._pe={box,total,n,vals:dividirValor(total,n),dates:Array.from({length:n},(_,i)=>addMeses(v,i))};
+  peRender();
+}
+function peRender(){
+  const P=window._pe; if(!P) return; const el=$(P.box); if(!el) return;
+  const soma=peSoma(0,P.n);
+  el.innerHTML=`<div style="font-size:11px;color:var(--t3);margin:4px 0">Digite um valor (ex: 2100) ou uma porcentagem (ex: 70%). O que sobrar é dividido nas parcelas seguintes.</div>
+    <div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap"><span style="font-size:11px;color:var(--t2);align-self:center">Entrada:</span>
+      ${[30,40,50,60,70].map(x=>`<button type="button" class="btn bgh sm" onclick="peEdit(0,'${x}%')">${x}%</button>`).join('')}
+      <button type="button" class="btn bgh sm" onclick="peInit('${P.box}',${P.total},${P.n},'${P.dates[0]}')">↺ Igualar</button></div>
+    ${P.vals.map((v,i)=>`<div style="display:flex;gap:6px;align-items:center;margin:4px 0">
+      <span style="width:34px;font-size:12px;font-weight:700;color:var(--gold)">${i+1}/${P.n}</span>
+      <input class="fc" style="flex:1" value="${v}" ${i===P.n-1?'readonly title="A última parcela completa o total"':''} onchange="peEdit(${i},this.value)">
+      <input class="fc" type="date" style="flex:1" value="${P.dates[i]}" onchange="window._pe.dates[${i}]=this.value">
+    </div>`).join('')}
+    <div style="font-size:12px;margin-top:4px;color:${soma===P.total?'var(--green)':'var(--red)'}">Total das parcelas: <strong>${fmtR(soma)}</strong> de ${fmtR(P.total)} ${soma===P.total?'✅':'⚠️'}</div>`;
+}
+function peEdit(i,txt){
+  const P=window._pe; if(!P) return; txt=String(txt).trim();
+  let v=txt.endsWith('%')?Math.round(P.total*(parseFloat(txt.replace(',','.'))||0)/100):Math.round(parseFloat(txt.replace(/\./g,'').replace(',','.'))||0);
+  const prev=peSoma(0,i);
+  v=Math.max(0,Math.min(v,P.total-prev));
+  P.vals[i]=v;
+  const cnt=P.n-i-1, rest=P.total-prev-v;
+  if(cnt>0){ const d=dividirValor(rest,cnt); d.forEach((x,k)=>P.vals[i+1+k]=x); } else { P.vals[i]=P.total-prev; }
+  peRender();
+}
+function gerarParcelasCustom(base){
+  const P=window._pe, grupo=uid();
+  return P.vals.map((v,i)=>({...base,id:uid(),valor:v,pagoVal:0,pago:false,vencimento:P.dates[i],parcela:`${i+1}/${P.n}`,grupo,criadoEm:nowStr()}));
+}
 function parcelarCobranca(id){
   const c=DB.cobrancas.find(x=>x.id===id); if(!c) return;
   const rest=cobRest(c); const d=new Date(); d.setDate(d.getDate()+7);
@@ -3292,7 +3327,8 @@ function parcelarCobranca(id){
   $('mod-save-btn').onclick=()=>{
     const n=parseInt($('pz-n').value)||2, v=$('pz-v').value; if(!v){toast('⚠️ Informe o 1º vencimento');return;}
     const {id:_i,valor:_v,pagoVal:_p,pago:_pg,vencimento:_vv,parcela:_pa,grupo:_g,...base}=c;
-    const novas=gerarParcelas(base,rest,n,v);
+    if(!window._pe||window._pe.box!=='pz-prev'){previaParcelas();}
+    const novas=gerarParcelasCustom(base);
     // o que já foi pago (se houver) fica registrado numa parcela paga
     if(c.pagoVal>0) novas.unshift({...base,id:uid(),valor:c.pagoVal,pagoVal:c.pagoVal,pago:true,pagoEm:c.pagoEm||dateStr(),vencimento:c.vencimento,parcela:'entrada',grupo:novas[0].grupo,pagamentos:c.pagamentos||[]});
     registrarDelecao(c.id);
@@ -3304,11 +3340,7 @@ function parcelarCobranca(id){
   };
   $('MOD').classList.add('open');
 }
-function previaParcelas(){
-  const n=parseInt($('pz-n')?.value)||2, v=$('pz-v')?.value; const el=$('pz-prev'); if(!el||!v) return;
-  const vals=dividirValor(window._pzTotal||0,n);
-  el.innerHTML=vals.map((x,i)=>`📅 ${i+1}/${n} — <strong>${new Date(addMeses(v,i)+'T00:00:00').toLocaleDateString('pt-BR')}</strong> · ${fmtR(x)}`).join('<br>');
-}
+function previaParcelas(){ peInit('pz-prev',window._pzTotal||0,parseInt($('pz-n')?.value)||2,$('pz-v')?.value); }
 // Abre o recebimento (total, parcial ou com troco/crédito)
 function marcarPago(id){
   const c=DB.cobrancas?.find(x=>x.id===id); if(!c) return;
@@ -3426,10 +3458,17 @@ function editarCobranca(id){
 }
 
 function delCobranca(id){
-  if(!confirm('Remover cobrança?'))return;
-  registrarDelecao(id);
-  DB.cobrancas=DB.cobrancas?.filter(x=>x.id!==id)||[];
-  rCobrancas();autoSave();toast('Cobrança removida!');
+  const c=DB.cobrancas.find(x=>x.id===id); if(!c) return;
+  const irm=c.grupo?DB.cobrancas.filter(x=>x.grupo===c.grupo&&x.id!==id&&!x.pago):[];
+  let ids=[id];
+  if(irm.length){
+    if(confirm(`Esta cobrança tem mais ${irm.length} parcela(s) em aberto (${c.cliente}).\n\nOK = apagar TODAS as parcelas em aberto\nCancelar = escolher só esta`)) ids=[id,...irm.map(x=>x.id)];
+    else if(!confirm('Apagar só esta parcela?')) return;
+  } else if(!confirm('Remover cobrança?')) return;
+  const set=new Set(ids);
+  DB.cobrancas=DB.cobrancas.filter(x=>!set.has(x.id));
+  ids.forEach(i=>registrarDelecao(i));
+  rCobrancas();rDashCobrancas();updKPI();autoSave();toast(ids.length>1?`🗑️ ${ids.length} parcelas removidas!`:'Cobrança removida!');
 }
 
 
