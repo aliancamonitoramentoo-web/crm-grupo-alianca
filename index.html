@@ -428,6 +428,11 @@ tr:hover td{background:rgba(255,255,255,.017);}
     <div class="cb" id="dash-vendas"><div class="empty"><div class="ei">🏆</div><div class="et">Sem vendas ainda</div></div></div>
   </div>
 
+  <div class="card">
+    <div class="ch"><span class="ct">🚨 Contas em Atraso e A Receber</span><span class="pill pr2" id="dash-cob-tot">—</span></div>
+    <div class="cb" id="dash-cob"><div class="empty"><div class="ei">✅</div><div class="et">Nenhuma conta em atraso</div></div></div>
+  </div>
+
   <div class="g4">
     <div class="kpi kr"><div class="kic">🚨</div><div class="kl">Alertas Hoje</div><div class="kv" id="k-alm">0</div><div class="kd" id="k-almd">✓ tranquilo</div></div>
     <div class="kpi ko"><div class="kic">🔧</div><div class="kl">OS Abertas</div><div class="kv" id="k-os2">0</div><div class="kd" id="k-os2d">—</div></div>
@@ -1803,7 +1808,7 @@ function updKPI(){
   set('nb-os', osAb);
   set('nb-tsk', DB.tasks.filter(t=>!t.done).length);
   set('nb-not', DB.notifs.filter(n=>n.tipo==='danger'||n.tipo==='unread').length||0);
-  set('nb-cob', DB.contratos.filter(c=>c.s==='pd').length||0);
+  set('nb-cob', toArr(DB.cobrancas).filter(c=>cobStatus(c)==='atrasado').length);
 
   const wd=$('wa-dest'); if(wd) wd.textContent=`● ${DB.contatos.length} destinatários`;
   const wb=$('wa-ubadge'); if(wb) wb.textContent=DB.wa.reduce((a,c)=>a+c.u,0)+' não lidas';
@@ -1811,6 +1816,7 @@ function updKPI(){
   setTimeout(rDashMetas, 50);
   setTimeout(rDashContratosTipo, 50);
   setTimeout(rDashVendas, 60);
+  setTimeout(rDashCobrancas, 65);
   setTimeout(renderSeletorMes, 70);
 }
 
@@ -3098,14 +3104,7 @@ function rCobrancas(){
   const amanha=new Date(hoje); amanha.setDate(amanha.getDate()+1);
 
   // Classifica cada cobrança
-  function statusCob(c){
-    if(c.pago) return 'pago';
-    if(!c.vencimento) return 'pendente';
-    const v=new Date(c.vencimento); v.setHours(0,0,0,0);
-    if(v<hoje) return 'atrasado';
-    if(v.getTime()===hoje.getTime()||v.getTime()===amanha.getTime()) return 'hoje';
-    return 'pendente';
-  }
+  const statusCob=cobStatus;
 
   // KPIs
   const atrasadas=DB.cobrancas.filter(c=>statusCob(c)==='atrasado');
@@ -3113,16 +3112,17 @@ function rCobrancas(){
   const pendentes=DB.cobrancas.filter(c=>['pendente','hoje'].includes(statusCob(c)));
   const pagas=DB.cobrancas.filter(c=>c.pago);
   const mesAtualStr=`${hoje.getMonth()+1}/${hoje.getFullYear()}`;
-  const pagasMes=pagas.filter(c=>c.pagoEm?.includes?.(mesAtualStr)||true);
+  const recMes=DB.cobrancas.reduce((a,c)=>a+toArr(c.pagamentos).filter(p=>mesDeTexto(p.data)===_mesSel).reduce((x,p)=>x+p.val,0),0);
+  const nRecMes=DB.cobrancas.reduce((a,c)=>a+toArr(c.pagamentos).filter(p=>mesDeTexto(p.data)===_mesSel).length,0);
 
   set('cob-k-atrasado', atrasadas.length);
-  set('cob-k-atrasadov', atrasadas.length?fmtR(atrasadas.reduce((a,c)=>a+parseFloat(c.valor||0),0)):'—');
+  set('cob-k-atrasadov', atrasadas.length?fmtR(atrasadas.reduce((a,c)=>a+cobRest(c),0)):'—');
   set('cob-k-hoje', hoje_amanha.length);
-  set('cob-k-hojed', hoje_amanha.length?'Atenção!':'Tranquilo');
+  set('cob-k-hojed', hoje_amanha.length?fmtR(hoje_amanha.reduce((a,c)=>a+cobRest(c),0)):'Tranquilo');
   set('cob-k-pend', pendentes.length);
-  set('cob-k-pendv', pendentes.length?fmtR(pendentes.reduce((a,c)=>a+parseFloat(c.valor||0),0)):'—');
-  set('cob-k-pago', pagas.length);
-  set('cob-k-pagov', pagas.length?fmtR(pagas.reduce((a,c)=>a+parseFloat(c.valor||0),0)):'—');
+  set('cob-k-pendv', pendentes.length?fmtR(pendentes.reduce((a,c)=>a+cobRest(c),0)):'—');
+  set('cob-k-pago', nRecMes);
+  set('cob-k-pagov', nRecMes?fmtR(recMes):'—');
   set('nb-cob', atrasadas.length);
 
   // Filtra
@@ -3147,8 +3147,9 @@ function rCobrancas(){
   el.innerHTML=data.map(c=>{
     const s=statusCob(c);
     const cor=corStatus[s];
-    const diasAtraso=s==='atrasado'?Math.floor((hoje-new Date(c.vencimento))/(1000*60*60*24)):0;
-    const vencFmt=c.vencimento?new Date(c.vencimento).toLocaleDateString('pt-BR'):'Sem prazo';
+    const diasAtraso=s==='atrasado'?Math.floor((hoje-new Date(c.vencimento+'T00:00:00'))/(1000*60*60*24)):0;
+    const vencFmt=c.vencimento?new Date(c.vencimento+'T00:00:00').toLocaleDateString('pt-BR'):'Sem prazo';
+    const parcial=!c.pago&&c.pagoVal>0;
 
     return `<div style="background:var(--s1);border:1px solid ${s==='atrasado'?'rgba(255,69,96,.3)':s==='hoje'?'rgba(255,140,66,.3)':'var(--bd)'};border-left:4px solid ${cor};border-radius:11px;padding:13px">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
@@ -3156,6 +3157,7 @@ function rCobrancas(){
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
             <span style="font-size:10px;font-weight:800;color:${cor};background:${cor}18;padding:2px 8px;border-radius:20px">${icStatus[s]} ${lblStatus[s]}</span>
             ${diasAtraso>0?`<span style="font-size:10px;color:var(--red);font-weight:700">${diasAtraso} dia(s) em atraso</span>`:''}
+            ${parcial?`<span style="font-size:10px;color:var(--orange);font-weight:700">💳 pago ${fmtR(c.pagoVal)} de ${fmtR(c.valor)}</span>`:''}
           </div>
           <div style="font-size:14px;font-weight:800;margin-bottom:3px">${c.cliente||'—'}</div>
           <div style="font-size:12px;color:var(--t2)">${c.descricao||'Cobrança'}</div>
@@ -3166,12 +3168,13 @@ function rCobrancas(){
           </div>
         </div>
         <div style="text-align:right;flex-shrink:0">
-          <div style="font-size:22px;font-weight:900;color:${s==='pago'?'var(--green)':s==='atrasado'?'var(--red)':'var(--t1)'};font-family:var(--M)">${fmtR(parseFloat(c.valor||0))}</div>
+          <div style="font-size:22px;font-weight:900;color:${s==='pago'?'var(--green)':s==='atrasado'?'var(--red)':'var(--t1)'};font-family:var(--M)">${fmtR(c.pago?c.valor:cobRest(c))}</div>
           ${c.parcela?`<div style="font-size:10px;color:var(--t3)">${c.parcela}</div>`:''}
         </div>
       </div>
       <div style="display:flex;gap:6px;margin-top:10px;border-top:1px solid var(--bd);padding-top:9px;flex-wrap:wrap">
-        ${!c.pago?`<button class="btn sm" style="background:rgba(0,217,126,.12);color:var(--green);border:1px solid rgba(0,217,126,.3);flex:1;justify-content:center" onclick="marcarPago(${c.id})">✅ Marcar como Pago</button>`:''}
+        ${!c.pago?`<button class="btn sm" style="background:rgba(0,217,126,.12);color:var(--green);border:1px solid rgba(0,217,126,.3);flex:1;justify-content:center" onclick="marcarPago(${c.id})">💰 Receber (total ou parcial)</button>`:''}
+        ${!c.pago?`<button class="btn bgh sm" onclick="parcelarCobranca(${c.id})">🔀 Parcelar</button>`:''}
         ${!c.pago&&c.cliente?`<button class="btn bgh sm" onclick="cobrarWhatsApp(${c.id})">💬 Cobrar WhatsApp</button>`:''}
         <button class="btn bgh sm" onclick="editarCobranca(${c.id})">✏️</button>
         <button class="btn br sm adm" onclick="delCobranca(${c.id})">🗑️</button>
@@ -3180,6 +3183,11 @@ function rCobrancas(){
   }).join('');
 }
 
+function previaNovaCob(){
+  const n=parseInt($('nc-n')?.value)||1, val=Math.round(parseFloat($('nc-val')?.value)||0), v=$('nc-venc')?.value, el=$('nc-prev'); if(!el) return;
+  if(n<2||!val||!v){ el.innerHTML=''; return; }
+  el.innerHTML='<strong>Parcelas:</strong><br>'+dividirValor(val,n).map((x,i)=>`📅 ${i+1}/${n} — ${new Date(addMeses(v,i)+'T00:00:00').toLocaleDateString('pt-BR')} · ${fmtR(x)}`).join('<br>');
+}
 function novaCobranca(){
   const empOpts=DB.empresas.length
     ?'<option value="">— Selecione —</option>'+DB.empresas.map(e=>`<option>${e.nome}</option>`).join('')
@@ -3194,11 +3202,11 @@ function novaCobranca(){
     <div class="fg"><label>Cliente *</label><select class="fc" id="nc-cli">${empOpts}</select></div>
     <div class="fg"><label>Descrição *</label><input class="fc" id="nc-desc" placeholder="Ex: Instalação de câmeras, Mensalidade, Serviço técnico"></div>
     <div class="fg2">
-      <div class="fg"><label>💰 Valor (R$) *</label><input class="fc" id="nc-val" type="number" min="0" step="0.01" placeholder="Ex: 1500"></div>
-      <div class="fg"><label>📅 Prazo de Pagamento *</label><input class="fc" id="nc-venc" type="date" value="${dataDefault}"></div>
+      <div class="fg"><label>💰 Valor (R$) *</label><input class="fc" id="nc-val" type="number" min="0" step="1" placeholder="Ex: 1500" oninput="previaNovaCob()"></div>
+      <div class="fg"><label>📅 Prazo de Pagamento *</label><input class="fc" id="nc-venc" type="date" value="${dataDefault}" onchange="previaNovaCob()"></div>
     </div>
     <div class="fg2">
-      <div class="fg"><label>Parcela</label><input class="fc" id="nc-parc" placeholder="Ex: 1/3, À vista"></div>
+      <div class="fg"><label>🔀 Dividir em quantas vezes?</label><select class="fc" id="nc-n" onchange="previaNovaCob()"><option value="1">À vista (1x)</option>${[2,3,4,5,6,7,8,9,10,11,12].map(n=>`<option value="${n}">${n}x (mensais)</option>`).join('')}</select></div>
       <div class="fg"><label>Forma de Pagamento</label>
         <select class="fc" id="nc-forma">
           <option value="">— Selecione —</option>
@@ -3207,6 +3215,7 @@ function novaCobranca(){
         </select>
       </div>
     </div>
+    <div id="nc-prev" style="font-size:12px;color:var(--t2);line-height:1.7;margin-bottom:8px"></div>
     <div class="fg"><label>Observações</label><textarea class="fc" id="nc-obs" rows="2" placeholder="Anotações sobre a cobrança..."></textarea></div>
     <div style="background:rgba(245,166,35,.07);border:1px solid rgba(245,166,35,.2);border-radius:9px;padding:10px;font-size:12px;color:var(--t2)">
       💡 O sistema avisa automaticamente quando a cobrança vencer ou atrasar.
@@ -3216,38 +3225,170 @@ function novaCobranca(){
   $('mod-save-btn').onclick=()=>{
     const cli=$('nc-cli')?.value;
     const desc=($('nc-desc')?.value||'').trim();
-    const val=parseFloat($('nc-val')?.value||'0')||0;
+    const val=Math.round(parseFloat($('nc-val')?.value||'0')||0);
     const venc=$('nc-venc')?.value;
+    const nParc=parseInt($('nc-n')?.value)||1;
     if(!cli){toast('⚠️ Selecione o cliente!');return;}
     if(!desc){toast('⚠️ Informe a descrição!');return;}
     if(!val){toast('⚠️ Informe o valor!');return;}
     if(!venc){toast('⚠️ Informe o prazo!');return;}
     if(!DB.cobrancas) DB.cobrancas=[];
-    const cob={
-      id:uid(), cliente:cli, descricao:desc, valor:val,
-      vencimento:venc, parcela:($('nc-parc')?.value||'').trim(),
-      forma:($('nc-forma')?.value||''), obs:($('nc-obs')?.value||'').trim(),
-      pago:false, criadoEm:nowStr()
-    };
-    DB.cobrancas.push(cob);
-    DB.notifs.unshift({ic:'💸',t:`Cobrança: ${cli}`,sub:`${fmtR(val)} · Vence ${new Date(venc).toLocaleDateString('pt-BR')}`,time:nowStr(),tipo:'unread'});
-    adicionarEvento(cli,'fin',`Cobrança criada: ${fmtR(val)} — vence ${new Date(venc).toLocaleDateString('pt-BR')}`,'💸');
-    rCobrancas();rNotifs();updKPI();autoSave();
+    const base={cliente:cli, descricao:desc, forma:($('nc-forma')?.value||''), obs:($('nc-obs')?.value||'').trim(), criadoEm:nowStr()};
+    if(nParc>1){
+      DB.cobrancas.push(...gerarParcelas(base,val,nParc,venc));
+    } else {
+      DB.cobrancas.push({id:uid(),...base,valor:val,vencimento:venc,parcela:'À vista',pago:false,pagoVal:0});
+    }
+    DB.notifs.unshift({ic:'💸',t:`Cobrança: ${cli}`,sub:`${fmtR(val)}${nParc>1?' em '+nParc+'x':''} · 1º venc. ${new Date(venc+'T00:00:00').toLocaleDateString('pt-BR')}`,time:nowStr(),tipo:'unread'});
+    adicionarEvento(cli,'fin',`Cobrança criada: ${fmtR(val)}${nParc>1?' em '+nParc+'x':''}`,'💸');
+    rCobrancas();rDashCobrancas();rNotifs();updKPI();autoSave();
     $('mod-save-btn').textContent='Salvar';$('mod-save-btn').onclick=()=>M.save();
-    M.close();toast(`✅ Cobrança criada! Prazo: ${new Date(venc).toLocaleDateString('pt-BR')}`);
+    M.close();toast(nParc>1?`✅ ${nParc} parcelas criadas!`:`✅ Cobrança criada! Prazo: ${new Date(venc+'T00:00:00').toLocaleDateString('pt-BR')}`);
   };
   $('MOD').classList.add('open');
 }
 
+// ══════ COBRANÇAS: status, parcelamento e recebimento (entra no caixa) ══════
+function cobRest(c){ return Math.max(0, Math.round((parseFloat(c.valor)||0)-(parseFloat(c.pagoVal)||0))); }
+function cobStatus(c){
+  if(c.pago) return 'pago';
+  if(!c.vencimento) return 'pendente';
+  const h=new Date(); h.setHours(0,0,0,0);
+  const v=new Date(c.vencimento+'T00:00:00'); 
+  if(v<h) return 'atrasado';
+  const d=Math.round((v-h)/86400000);
+  return d<=1?'hoje':'pendente';
+}
+function addMeses(iso,k){
+  const [y,m,d]=iso.split('-').map(Number);
+  const alvo=new Date(y,m-1+k,1); const ult=new Date(alvo.getFullYear(),alvo.getMonth()+1,0).getDate();
+  alvo.setDate(Math.min(d,ult));
+  return alvo.getFullYear()+'-'+String(alvo.getMonth()+1).padStart(2,'0')+'-'+String(alvo.getDate()).padStart(2,'0');
+}
+function dividirValor(total,n){ const base=Math.floor(total/n); const l=[]; for(let i=0;i<n;i++) l.push(base); l[n-1]+=total-base*n; return l; }
+// Gera N parcelas mensais a partir de um valor total
+function gerarParcelas(base,total,n,primeiroVenc){
+  const grupo=uid(), vals=dividirValor(total,n), out=[];
+  for(let i=0;i<n;i++){
+    out.push({...base,id:uid(),valor:vals[i],pagoVal:0,pago:false,vencimento:addMeses(primeiroVenc,i),parcela:`${i+1}/${n}`,grupo,criadoEm:nowStr()});
+  }
+  return out;
+}
+function parcelarCobranca(id){
+  const c=DB.cobrancas.find(x=>x.id===id); if(!c) return;
+  const rest=cobRest(c); const d=new Date(); d.setDate(d.getDate()+7);
+  $('mod-title').innerHTML='🔀 Parcelar cobrança';
+  $('mod-body').innerHTML=`
+    <div style="background:var(--s2);border-radius:9px;padding:10px;margin-bottom:10px;font-size:12px">
+      <strong>${c.cliente}</strong> — ${c.descricao||''}<br>Valor a parcelar: <strong style="color:var(--gold)">${fmtR(rest)}</strong>
+    </div>
+    <div class="fg2">
+      <div class="fg"><label>Quantas parcelas?</label><select class="fc" id="pz-n" onchange="previaParcelas()">${[2,3,4,5,6,7,8,9,10,11,12].map(n=>`<option${n===3?' selected':''}>${n}</option>`).join('')}</select></div>
+      <div class="fg"><label>1º vencimento</label><input class="fc" id="pz-v" type="date" value="${d.toISOString().slice(0,10)}" onchange="previaParcelas()"></div>
+    </div>
+    <div id="pz-prev" style="font-size:12px;color:var(--t2);line-height:1.7"></div>`;
+  window._pzTotal=rest; previaParcelas();
+  $('mod-save-btn').textContent='🔀 Gerar parcelas';
+  $('mod-save-btn').onclick=()=>{
+    const n=parseInt($('pz-n').value)||2, v=$('pz-v').value; if(!v){toast('⚠️ Informe o 1º vencimento');return;}
+    const {id:_i,valor:_v,pagoVal:_p,pago:_pg,vencimento:_vv,parcela:_pa,grupo:_g,...base}=c;
+    const novas=gerarParcelas(base,rest,n,v);
+    // o que já foi pago (se houver) fica registrado numa parcela paga
+    if(c.pagoVal>0) novas.unshift({...base,id:uid(),valor:c.pagoVal,pagoVal:c.pagoVal,pago:true,pagoEm:c.pagoEm||dateStr(),vencimento:c.vencimento,parcela:'entrada',grupo:novas[0].grupo,pagamentos:c.pagamentos||[]});
+    registrarDelecao(c.id);
+    DB.cobrancas=DB.cobrancas.filter(x=>x.id!==c.id).concat(novas);
+    adicionarEvento(c.cliente,'fin',`Cobrança parcelada em ${n}x de ${fmtR(novas[novas.length-1].valor)}`,'🔀');
+    rCobrancas();rDashCobrancas();updKPI();autoSave();
+    $('mod-save-btn').textContent='Salvar';$('mod-save-btn').onclick=()=>M.save();M.close();
+    toast(`✅ Parcelado em ${n}x! Cada parcela entra no caixa quando for paga.`);
+  };
+  $('MOD').classList.add('open');
+}
+function previaParcelas(){
+  const n=parseInt($('pz-n')?.value)||2, v=$('pz-v')?.value; const el=$('pz-prev'); if(!el||!v) return;
+  const vals=dividirValor(window._pzTotal||0,n);
+  el.innerHTML=vals.map((x,i)=>`📅 ${i+1}/${n} — <strong>${new Date(addMeses(v,i)+'T00:00:00').toLocaleDateString('pt-BR')}</strong> · ${fmtR(x)}`).join('<br>');
+}
+// Abre o recebimento (total, parcial ou com troco/crédito)
 function marcarPago(id){
   const c=DB.cobrancas?.find(x=>x.id===id); if(!c) return;
-  c.pago=true; c.pagoEm=new Date().toLocaleDateString('pt-BR');
-  // Lança no financeiro
-  DB.movs.unshift({id:uid(),tipo:'in',val:String(c.valor),desc:`💸 Pagamento — ${c.cliente}`,ref:`${c.descricao} · ${c.pagoEm}`});
-  DB.notifs.unshift({ic:'✅',t:`Pago: ${c.cliente}`,sub:`${fmtR(c.valor)} recebido em ${c.pagoEm}`,time:nowStr(),tipo:'unread'});
-  adicionarEvento(c.cliente,'fin',`Pagamento recebido: ${fmtR(c.valor)}`,'✅');
-  rCobrancas();rFinanceiro();rNotifs();updKPI();autoSave();
-  toast(`✅ ${fmtR(c.valor)} marcado como pago e lançado no financeiro!`);
+  const rest=cobRest(c);
+  $('mod-title').innerHTML='💰 Receber pagamento';
+  $('mod-body').innerHTML=`
+    <div style="background:var(--s2);border-radius:9px;padding:10px;margin-bottom:10px;font-size:12px">
+      <strong>${c.cliente}</strong> — ${c.descricao||''} ${c.parcela?`(${c.parcela})`:''}<br>
+      Valor da cobrança: ${fmtR(c.valor)} ${c.pagoVal>0?`· já pago: ${fmtR(c.pagoVal)}`:''} · <strong style="color:var(--gold)">falta: ${fmtR(rest)}</strong>
+    </div>
+    <div class="fg2">
+      <div class="fg"><label>💰 Valor recebido agora (R$)</label><input class="fc" id="pg-val" type="number" min="1" step="1" value="${rest}" oninput="infoPagamento(${id})"></div>
+      <div class="fg"><label>Forma</label><select class="fc" id="pg-forma"><option>PIX</option><option>Dinheiro</option><option>Cartão de Crédito</option><option>Cartão de Débito</option><option>Transferência</option><option>Boleto</option></select></div>
+    </div>
+    <div id="pg-info" style="font-size:12px;margin-top:6px"></div>`;
+  infoPagamento(id);
+  $('mod-save-btn').textContent='✅ Confirmar recebimento';
+  $('mod-save-btn').onclick=()=>confirmarPagamento(id);
+  $('MOD').classList.add('open');
+}
+function infoPagamento(id){
+  const c=DB.cobrancas.find(x=>x.id===id); const el=$('pg-info'); if(!c||!el) return;
+  const v=Math.round(parseFloat($('pg-val')?.value)||0), rest=cobRest(c);
+  el.innerHTML=!v?'':v<rest?`<span style="color:var(--orange)">💳 Pagamento parcial: continua devendo <strong>${fmtR(rest-v)}</strong>. Você pode parcelar o restante depois.</span>`
+    :v===rest?`<span style="color:var(--green)">✅ Quita esta cobrança.</span>`
+    :`<span style="color:var(--blue)">➕ Sobram <strong>${fmtR(v-rest)}</strong>: abate automaticamente a próxima cobrança em aberto deste cliente.</span>`;
+}
+function _receber(c,v,forma){
+  // registra o recebimento no caixa e abate a cobrança; devolve o que sobrou
+  const rest=cobRest(c), usado=Math.min(v,rest), sobra=v-usado, hoje=dateStr();
+  c.pagoVal=(parseFloat(c.pagoVal)||0)+usado;
+  c.pagamentos=toArr(c.pagamentos); c.pagamentos.push({val:usado,data:hoje,forma:forma||''});
+  if(cobRest(c)===0){ c.pago=true; c.pagoEm=hoje; }
+  DB.movs.unshift({id:uid(),tipo:'in',val:String(usado),desc:`💸 Pagamento — ${c.cliente}${c.parcela?' ('+c.parcela+')':''}`,
+    ref:`${c.descricao||'Cobrança'} · ${hoje}${forma?' · '+forma:''}`,cobId:c.id});
+  return sobra;
+}
+function confirmarPagamento(id){
+  const c=DB.cobrancas.find(x=>x.id===id); if(!c) return;
+  let v=Math.round(parseFloat($('pg-val')?.value)||0); if(v<=0){toast('⚠️ Informe o valor recebido');return;}
+  const forma=$('pg-forma')?.value||''; const total=v; let atual=c;
+  v=_receber(atual,v,forma);
+  // sobra: abate as próximas cobranças em aberto do mesmo cliente (mesmo grupo primeiro, depois por vencimento)
+  while(v>0){
+    const prox=DB.cobrancas.filter(x=>!x.pago&&x.id!==atual.id&&x.cliente===c.cliente).sort((a,b)=>((a.grupo===c.grupo?0:1)-(b.grupo===c.grupo?0:1))||String(a.vencimento).localeCompare(String(b.vencimento)))[0];
+    if(!prox) break; atual=prox; v=_receber(prox,v,forma);
+  }
+  const credito=v;
+  DB.notifs.unshift({ic:'✅',t:`Recebido: ${c.cliente}`,sub:`${fmtR(total)} recebido em ${dateStr()}`,time:nowStr(),tipo:'unread'});
+  adicionarEvento(c.cliente,'fin',`Pagamento recebido: ${fmtR(total)}`,'✅');
+  if(credito>0) DB.movs.unshift({id:uid(),tipo:'in',val:String(credito),desc:`💸 Crédito antecipado — ${c.cliente}`,ref:`sem cobrança em aberto · ${dateStr()}`});
+  $('mod-save-btn').textContent='Salvar';$('mod-save-btn').onclick=()=>M.save();M.close();
+  rCobrancas();rDashCobrancas();rFinanceiro();rNotifs();updKPI();autoSave();
+  toast(`✅ ${fmtR(total)} lançado no caixa!${credito>0?' (sobraram '+fmtR(credito)+' sem cobrança em aberto)':''}`);
+}
+function rDashCobrancas(){
+  const el=$('dash-cob'); if(!el) return;
+  const l=toArr(DB.cobrancas).filter(c=>!c.pago);
+  const atr=l.filter(c=>cobStatus(c)==='atrasado').sort((a,b)=>String(a.vencimento).localeCompare(String(b.vencimento)));
+  const prox=l.filter(c=>['hoje','pendente'].includes(cobStatus(c)));
+  const sum=x=>x.reduce((a,c)=>a+cobRest(c),0);
+  const h=new Date(); h.setHours(0,0,0,0);
+  const sete=prox.filter(c=>c.vencimento&&(new Date(c.vencimento+'T00:00:00')-h)/86400000<=7);
+  const pt=$('dash-cob-tot'); if(pt) pt.textContent=atr.length?atr.length+' em atraso · '+fmtR(sum(atr)):'Em dia';
+  const rec=toArr(DB.cobrancas).reduce((a,c)=>a+toArr(c.pagamentos).filter(p=>mesDeTexto(p.data)===_mesSel).reduce((x,p)=>x+p.val,0),0);
+  const box=(t,v,sub,c)=>`<div style="background:var(--s2);border:1px solid var(--bd);border-top:3px solid ${c};border-radius:10px;padding:12px"><div style="font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:.8px">${t}</div><div style="font-size:21px;font-weight:900;margin:3px 0">${v}</div><div style="font-size:11px;color:var(--t3)">${sub}</div></div>`;
+  const linhas=atr.slice(0,6).map(c=>{
+    const dias=Math.floor((h-new Date(c.vencimento+'T00:00:00'))/86400000);
+    return `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid rgba(28,48,80,.4);font-size:12px;flex-wrap:wrap">
+      <div style="flex:1;min-width:150px"><strong>${c.cliente}</strong> ${c.parcela?`<span style="color:var(--t3)">(${c.parcela})</span>`:''}<div style="font-size:10px;color:var(--red)">${dias} dia(s) em atraso</div></div>
+      <strong style="color:var(--red)">${fmtR(cobRest(c))}</strong>
+      <button class="btn sm" style="background:rgba(0,217,126,.12);color:var(--green);border:1px solid rgba(0,217,126,.3)" onclick="marcarPago(${c.id})">💰 Receber</button>
+      <button class="btn bgh sm" onclick="parcelarCobranca(${c.id})">🔀 Parcelar</button></div>`;}).join('');
+  el.innerHTML=`<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-bottom:12px">
+    ${box('Em atraso',fmtR(sum(atr)),atr.length+' conta(s)','#ef4444')}
+    ${box('A vencer em 7 dias',fmtR(sum(sete)),sete.length+' conta(s)','#f5a623')}
+    ${box('Total a receber',fmtR(sum(l)),l.length+' em aberto','#3d9bff')}
+    ${box('Recebido no mês',fmtR(rec),nomeMes(_mesSel),'#00d97e')}</div>
+    ${linhas||'<div style="font-size:12px;color:var(--t3)">✅ Nenhuma conta em atraso.</div>'}
+    ${atr.length>6?`<div style="font-size:11px;color:var(--t3);margin-top:6px">+ ${atr.length-6} conta(s) em atraso — veja em Cobranças</div>`:''}`;
 }
 
 function cobrarWhatsApp(id){
@@ -5852,7 +5993,7 @@ function jbIniciarSyncAuto(){}
 function _reRenderAll(){
   garantirEstrutura();
   _safe([rTopCli,rPipeline,rClientes,rCentral,rOS,rTasks,rContratos,rAgenda,rEquipe,rFinanceiro,rCobrancas,rNotifs,
-         rWA,rFunil,rResumo,rCfgNotifs,rTecnicos,rUsuarios,rMapa,rInteligencia,rPropostas,rDashMetas,rDashContratosTipo,rDashVendas,renderSeletorMes]);
+         rWA,rFunil,rResumo,rCfgNotifs,rTecnicos,rUsuarios,rMapa,rInteligencia,rPropostas,rDashMetas,rDashContratosTipo,rDashVendas,rDashCobrancas,renderSeletorMes]);
   ['ch-rec','ch-fin','ch-ano','ch-cob','ch-eq','ch-pie'].forEach(k=>{if(charts[k]){charts[k].destroy();delete charts[k];}});
   setTimeout(initCharts,200); try{updAll();}catch(e){console.error(e);} try{atualizarBackupStats();}catch(e){}
 }
